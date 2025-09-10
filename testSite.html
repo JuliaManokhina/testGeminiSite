@@ -1,0 +1,631 @@
+import React, { useState, useEffect } from 'react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInWithCustomToken, onAuthStateChanged, signInAnonymously } from 'firebase/auth';
+import { getFirestore, collection, onSnapshot, doc, setDoc, addDoc, updateDoc, deleteDoc } from 'firebase/firestore';
+
+// Глобальные переменные, предоставленные средой Canvas
+const __firebase_config = typeof __firebase_config !== 'undefined' ? __firebase_config : '{}';
+const __initial_auth_token = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : undefined;
+const __app_id = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+
+const App = () => {
+  const [view, setView] = useState('dashboard');
+  const [authData, setAuthData] = useState(null);
+  const [students, setStudents] = useState([]);
+  const [notes, setNotes] = useState([]);
+  const [tests, setTests] = useState([]);
+  const [selectedStudent, setSelectedStudent] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [firebaseError, setFirebaseError] = useState(null);
+  const [isDemoMode, setIsDemoMode] = useState(false);
+  const [newStudentName, setNewStudentName] = useState('');
+  const [newNoteTitle, setNewNoteTitle] = useState('');
+  const [newNoteContent, setNewNoteContent] = useState('');
+  const [newTestTitle, setNewTestTitle] = useState('');
+  const [newTestQuestions, setNewTestQuestions] = useState([{ q: '', options: ['', '', '', ''], a: '' }]);
+
+  // Инициализация Firebase и получение данных
+  useEffect(() => {
+    let app;
+    let auth;
+    let db;
+    try {
+        let firebaseConfig = JSON.parse(__firebase_config);
+        if (!firebaseConfig || !firebaseConfig.projectId) {
+            console.warn("Firebase config is not valid. The app is running in demo mode without data persistence.");
+            setFirebaseError("Конфигурация Firebase недействительна. Приложение работает в демо-режиме. Данные не сохраняются.");
+            setIsDemoMode(true);
+            
+            // Dummy config for demo mode
+            firebaseConfig = {
+              apiKey: "fake-api-key",
+              authDomain: "fake-auth-domain",
+              projectId: "fake-project-id",
+              storageBucket: "fake-storage-bucket",
+              messagingSenderId: "fake-sender-id",
+              appId: "fake-app-id"
+            };
+        }
+
+        app = initializeApp(firebaseConfig);
+        auth = getAuth(app);
+        db = getFirestore(app);
+
+    } catch (error) {
+        console.error("Firebase initialization failed:", error);
+        setFirebaseError("Не удалось инициализировать Firebase. Проверьте конфигурацию.");
+        setLoading(false);
+        return;
+    }
+
+    onAuthStateChanged(auth, async (user) => {
+        if (user) {
+            const userId = user.uid;
+            setAuthData({ db, auth, userId });
+            console.log("Firebase user authenticated with ID:", userId);
+
+            if (!isDemoMode) {
+                const studentsPath = `artifacts/${__app_id}/users/${userId}/students`;
+                onSnapshot(collection(db, studentsPath), (snapshot) => {
+                    const studentList = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                    setStudents(studentList);
+                });
+
+                const notesPath = `artifacts/${__app_id}/users/${userId}/notes`;
+                onSnapshot(collection(db, notesPath), (snapshot) => {
+                    const noteList = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                    setNotes(noteList);
+                });
+
+                const testsPath = `artifacts/${__app_id}/users/${userId}/tests`;
+                onSnapshot(collection(db, testsPath), (snapshot) => {
+                    const testList = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                    setTests(testList);
+                });
+            }
+
+            setLoading(false);
+        } else {
+            console.log("No user signed in. Attempting sign-in...");
+            try {
+                if (__initial_auth_token) {
+                    await signInWithCustomToken(auth, __initial_auth_token);
+                } else {
+                    await signInAnonymously(auth);
+                }
+            } catch (error) {
+                console.error("Firebase Auth error:", error);
+                setLoading(false);
+            }
+        }
+    });
+  }, [isDemoMode]);
+
+  const handleAddStudent = async () => {
+    if (!newStudentName.trim()) {
+        alert("Имя ученика не может быть пустым.");
+        return;
+    }
+    const student = {
+      name: newStudentName,
+      progress: {},
+      testResults: {},
+    };
+    if (isDemoMode) {
+        alert("Приложение в демо-режиме. Данные не сохраняются.");
+        return;
+    }
+    try {
+        const studentsCollection = collection(authData.db, `artifacts/${__app_id}/users/${authData.userId}/students`);
+        await addDoc(studentsCollection, student);
+        setNewStudentName('');
+    } catch (error) {
+        console.error("Ошибка при добавлении ученика:", error);
+    }
+  };
+
+  const handleAddNote = async () => {
+    if (!newNoteTitle.trim() || !newNoteContent.trim()) {
+        alert("Заголовок и содержание конспекта не могут быть пустыми.");
+        return;
+    }
+    const note = {
+      title: newNoteTitle,
+      content: newNoteContent,
+      createdAt: new Date().toISOString(),
+    };
+    if (isDemoMode) {
+        alert("Приложение в демо-режиме. Данные не сохраняются.");
+        return;
+    }
+    try {
+        const notesCollection = collection(authData.db, `artifacts/${__app_id}/users/${authData.userId}/notes`);
+        await addDoc(notesCollection, note);
+        setNewNoteTitle('');
+        setNewNoteContent('');
+        setView('notes');
+    } catch (error) {
+        console.error("Ошибка при добавлении конспекта:", error);
+    }
+  };
+
+  const handleAddTest = async () => {
+    if (!newTestTitle.trim() || newTestQuestions.some(q => !q.q.trim() || !q.a.trim() || q.options.some(opt => !opt.trim()))) {
+        alert("Пожалуйста, заполните все поля теста.");
+        return;
+    }
+    const test = {
+      title: newTestTitle,
+      questions: newTestQuestions,
+      studentResults: {},
+    };
+    if (isDemoMode) {
+        alert("Приложение в демо-режиме. Данные не сохраняются.");
+        return;
+    }
+    try {
+        const testsCollection = collection(authData.db, `artifacts/${__app_id}/users/${authData.userId}/tests`);
+        await addDoc(testsCollection, test);
+        setNewTestTitle('');
+        setNewTestQuestions([{ q: '', options: ['', '', '', ''], a: '' }]);
+        setView('tests');
+    } catch (error) {
+        console.error("Ошибка при добавлении теста:", error);
+    }
+  };
+
+  const handleQuestionChange = (index, field, value) => {
+    const newQuestions = [...newTestQuestions];
+    if (field === 'options') {
+        const [optIndex, optValue] = value;
+        newQuestions[index].options[optIndex] = optValue;
+    } else {
+        newQuestions[index][field] = value;
+    }
+    setNewTestQuestions(newQuestions);
+  };
+
+  const renderView = () => {
+    if (loading) {
+      return (
+        <div className="flex items-center justify-center h-screen bg-gray-100">
+          <div className="text-gray-700 text-lg font-semibold">Загрузка...</div>
+        </div>
+      );
+    }
+
+    if (firebaseError) {
+        return (
+            <div className="flex items-center justify-center h-screen bg-gray-100">
+                <div className="text-red-500 text-lg font-semibold text-center p-4 rounded-md bg-white shadow-md max-w-sm">
+                    {firebaseError}
+                </div>
+            </div>
+        );
+    }
+
+    if (!authData) {
+        return (
+            <div className="flex items-center justify-center h-screen bg-gray-100">
+                <div className="text-red-500 text-lg font-semibold">Ошибка аутентификации.</div>
+            </div>
+        );
+    }
+
+    const DemoWarning = () => (
+        <div className="bg-yellow-200 text-yellow-800 p-3 text-center font-medium">
+            Внимание: Приложение работает в демо-режиме. Данные не сохраняются.
+        </div>
+    );
+
+    switch (view) {
+      case 'dashboard':
+        const completedTopicsCount = students.reduce((acc, student) => {
+            const completed = Object.values(student.progress).filter(p => p).length;
+            return acc + completed;
+        }, 0);
+        const avgCompleted = students.length > 0 ? (completedTopicsCount / students.length).toFixed(1) : 0;
+        return (
+          <>
+            {isDemoMode && <DemoWarning />}
+            <div className="p-8">
+                <h1 className="text-4xl font-bold mb-8">Панель Управления</h1>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                    <div className="bg-white rounded-lg shadow-md p-6">
+                        <h2 className="text-xl font-semibold text-gray-700 mb-2">Всего учеников</h2>
+                        <p className="text-5xl font-bold text-blue-600">{students.length}</p>
+                    </div>
+                    <div className="bg-white rounded-lg shadow-md p-6">
+                        <h2 className="text-xl font-semibold text-gray-700 mb-2">Конспектов</h2>
+                        <p className="text-5xl font-bold text-green-600">{notes.length}</p>
+                    </div>
+                    <div className="bg-white rounded-lg shadow-md p-6">
+                        <h2 className="text-xl font-semibold text-gray-700 mb-2">Создано тестов</h2>
+                        <p className="text-5xl font-bold text-purple-600">{tests.length}</p>
+                    </div>
+                </div>
+                <div className="mt-12">
+                    <h2 className="text-2xl font-bold mb-4">Быстрый доступ</h2>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                        <div className="bg-white rounded-lg shadow-md p-6">
+                            <h3 className="text-xl font-semibold text-gray-700 mb-2">Информация об олимпиадах</h3>
+                            <p className="text-gray-600 mb-4">Познакомьтесь с рейтингом и особенностями олимпиад, чтобы помочь ученикам выбрать подходящую.</p>
+                            <button onClick={() => setView('olympiads')} className="bg-blue-500 text-white px-4 py-2 rounded-md hover:bg-blue-600 transition-colors">Перейти к обзору</button>
+                        </div>
+                        <div className="bg-white rounded-lg shadow-md p-6">
+                            <h3 className="text-xl font-semibold text-gray-700 mb-2">Добавить ученика</h3>
+                            <p className="text-gray-600 mb-4">Начните отслеживать прогресс нового ученика, добавив его в систему.</p>
+                            <div className="flex space-x-2">
+                                <input
+                                    type="text"
+                                    className="border border-gray-300 rounded-md p-2 flex-grow"
+                                    placeholder="Имя ученика"
+                                    value={newStudentName}
+                                    onChange={(e) => setNewStudentName(e.target.value)}
+                                />
+                                <button onClick={handleAddStudent} className="bg-green-500 text-white px-4 py-2 rounded-md hover:bg-green-600 transition-colors">Добавить</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+          </>
+        );
+      case 'olympiads':
+        const olympiadData = [
+            { name: 'Гранит науки', difficulty: 3, description: 'Классическое программирование, математика. Дает льготы в вузы-организаторы.' },
+            { name: 'Надежда энергетики', difficulty: 4, description: 'Алгоритмы с уклоном в физику. Льготы в НИУ "МЭИ".' },
+            { name: 'Газпром', difficulty: 4.5, description: 'Прикладное программирование, логика. Льготы в вузы-партнеры.' },
+            { name: 'Когнитивные технологии', difficulty: 6, description: 'Искусственный интеллект, анализ данных. Льготы в МИФИ.' },
+            { name: 'Олимпиада по ИИ', difficulty: 6.5, description: 'Машинное обучение, большие данные. Дает преимущества при поступлении.' },
+            { name: 'Санкт-Петербургская', difficulty: 7.5, description: 'Классические алгоритмы и структуры данных. Льготы для поступления в ИТМО, СПбГУ.' },
+            { name: 'Московская', difficulty: 8.5, description: 'Сложные алгоритмы, математическая логика. БВИ/100 баллов в топовые вузы Москвы.' },
+            { name: 'Шаг в будущее', difficulty: 9, description: 'Программирование, научные исследования. Льготы при поступлении в МГТУ им. Баумана.' },
+            { name: 'Технокубок', difficulty: 9.5, description: 'Спортивное программирование, формат ICPC. БВИ/100 баллов в МФТИ, МГТУ.' },
+            { name: 'Высшая проба', difficulty: 10, description: 'Высочайший уровень сложности, дискретная математика. БВИ/100 баллов в НИУ ВШЭ.' }
+        ];
+
+        return (
+          <>
+            {isDemoMode && <DemoWarning />}
+            <div className="p-8">
+                <h1 className="text-4xl font-bold mb-8">Обзор Олимпиад</h1>
+                <p className="text-gray-600 mb-6">Здесь представлена подробная информация и рейтинг олимпиад по информатике.</p>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                    {olympiadData.map((olymp, index) => (
+                        <div key={index} className="bg-white rounded-lg shadow-md p-6 flex flex-col justify-between">
+                            <div>
+                                <h2 className="text-xl font-bold text-gray-800 mb-2">{olymp.name}</h2>
+                                <p className="text-gray-500 text-sm">Сложность: {olymp.difficulty}/10</p>
+                                <p className="mt-4 text-gray-700">{olymp.description}</p>
+                            </div>
+                        </div>
+                    ))}
+                </div>
+            </div>
+          </>
+        );
+      case 'students':
+        if (selectedStudent) {
+          return (
+            <>
+              {isDemoMode && <DemoWarning />}
+              <div className="p-8">
+                  <button onClick={() => { setView('students'); setSelectedStudent(null); }} className="mb-6 bg-gray-200 text-gray-700 px-4 py-2 rounded-md hover:bg-gray-300 transition-colors">
+                      &larr; Назад к списку учеников
+                  </button>
+                  <h1 className="text-4xl font-bold mb-8">{selectedStudent.name}</h1>
+                  <div className="bg-white rounded-lg shadow-md p-6 mb-8">
+                      <h2 className="text-2xl font-semibold mb-4">Успеваемость</h2>
+                      <ul className="space-y-2">
+                          {Object.entries(selectedStudent.progress || {}).map(([topic, completed], index) => (
+                              <li key={index} className="flex justify-between items-center py-2 border-b last:border-b-0">
+                                  <span>{topic}</span>
+                                  <span className={`font-semibold ${completed ? 'text-green-500' : 'text-red-500'}`}>
+                                      {completed ? 'Пройдено' : 'Не пройдено'}
+                                  </span>
+                              </li>
+                          ))}
+                      </ul>
+                  </div>
+                  <div className="bg-white rounded-lg shadow-md p-6">
+                      <h2 className="text-2xl font-semibold mb-4">Результаты тестов</h2>
+                      <ul className="space-y-2">
+                          {Object.entries(selectedStudent.testResults || {}).map(([testId, score], index) => {
+                              const test = tests.find(t => t.id === testId);
+                              if (!test) return null;
+                              const totalQuestions = test.questions.length;
+                              return (
+                                  <li key={index} className="py-2 border-b last:border-b-0">
+                                      <span className="font-medium">{test.title}:</span> {score} / {totalQuestions}
+                                  </li>
+                              );
+                          })}
+                      </ul>
+                  </div>
+              </div>
+            </>
+          );
+        }
+
+        return (
+          <>
+            {isDemoMode && <DemoWarning />}
+            <div className="p-8">
+              <h1 className="text-4xl font-bold mb-8">Список Учеников</h1>
+              <div className="flex items-center mb-6">
+                  <input
+                      type="text"
+                      className="border border-gray-300 rounded-md p-2 flex-grow mr-2"
+                      placeholder="Имя нового ученика"
+                      value={newStudentName}
+                      onChange={(e) => setNewStudentName(e.target.value)}
+                  />
+                  <button onClick={handleAddStudent} className="bg-blue-500 text-white px-4 py-2 rounded-md hover:bg-blue-600 transition-colors">
+                      Добавить ученика
+                  </button>
+              </div>
+              {students.length > 0 ? (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                      {students.map(student => (
+                          <div
+                              key={student.id}
+                              className="bg-white rounded-lg shadow-md p-4 cursor-pointer hover:bg-gray-50 transition-colors"
+                              onClick={() => setSelectedStudent(student)}
+                          >
+                              <h2 className="text-xl font-semibold text-gray-800">{student.name}</h2>
+                              <p className="text-sm text-gray-500 mt-1">Нажмите, чтобы увидеть прогресс</p>
+                          </div>
+                      ))}
+                  </div>
+              ) : (
+                  <p className="text-gray-500 mt-4">Ученики пока не добавлены.</p>
+              )}
+            </div>
+          </>
+        );
+      case 'notes':
+        if (notes.length === 0) {
+          return (
+            <>
+              {isDemoMode && <DemoWarning />}
+              <div className="p-8">
+                  <h1 className="text-4xl font-bold mb-8">Конспекты</h1>
+                  <p className="text-gray-500 mb-6">Конспектов пока нет.</p>
+                  <div className="bg-white rounded-lg shadow-md p-6">
+                      <h2 className="text-2xl font-semibold mb-4">Добавить конспект</h2>
+                      <input
+                          type="text"
+                          className="border border-gray-300 rounded-md p-2 w-full mb-4"
+                          placeholder="Заголовок конспекта"
+                          value={newNoteTitle}
+                          onChange={(e) => setNewNoteTitle(e.target.value)}
+                      />
+                      <textarea
+                          className="border border-gray-300 rounded-md p-2 w-full h-40 mb-4"
+                          placeholder="Содержание конспекта"
+                          value={newNoteContent}
+                          onChange={(e) => setNewNoteContent(e.target.value)}
+                      ></textarea>
+                      <button onClick={handleAddNote} className="bg-blue-500 text-white px-4 py-2 rounded-md hover:bg-blue-600 transition-colors">
+                          Сохранить конспект
+                      </button>
+                  </div>
+              </div>
+            </>
+          );
+        }
+        return (
+          <>
+            {isDemoMode && <DemoWarning />}
+            <div className="p-8">
+                <h1 className="text-4xl font-bold mb-8">Конспекты</h1>
+                <button onClick={() => { setNewNoteTitle(''); setNewNoteContent(''); setView('createNote'); }} className="mb-6 bg-green-500 text-white px-4 py-2 rounded-md hover:bg-green-600 transition-colors">
+                    + Создать новый конспект
+                </button>
+                <div className="space-y-4">
+                    {notes.map(note => (
+                        <div key={note.id} className="bg-white rounded-lg shadow-md p-6">
+                            <h2 className="text-xl font-bold text-gray-800">{note.title}</h2>
+                            <p className="text-gray-500 text-sm mt-1">Дата создания: {new Date(note.createdAt).toLocaleDateString()}</p>
+                            <p className="mt-4 text-gray-700 whitespace-pre-line">{note.content}</p>
+                        </div>
+                    ))}
+                </div>
+            </div>
+          </>
+        );
+      case 'createNote':
+          return (
+              <>
+                  {isDemoMode && <DemoWarning />}
+                  <div className="p-8">
+                      <button onClick={() => setView('notes')} className="mb-6 bg-gray-200 text-gray-700 px-4 py-2 rounded-md hover:bg-gray-300 transition-colors">
+                          &larr; Назад к конспектам
+                      </button>
+                      <h1 className="text-4xl font-bold mb-8">Создать новый конспект</h1>
+                      <div className="bg-white rounded-lg shadow-md p-6">
+                          <input
+                              type="text"
+                              className="border border-gray-300 rounded-md p-2 w-full mb-4"
+                              placeholder="Заголовок конспекта"
+                              value={newNoteTitle}
+                              onChange={(e) => setNewNoteTitle(e.target.value)}
+                          />
+                          <textarea
+                              className="border border-gray-300 rounded-md p-2 w-full h-40 mb-4"
+                              placeholder="Содержание конспекта"
+                              value={newNoteContent}
+                              onChange={(e) => setNewNoteContent(e.target.value)}
+                          ></textarea>
+                          <button onClick={handleAddNote} className="bg-blue-500 text-white px-4 py-2 rounded-md hover:bg-blue-600 transition-colors">
+                              Сохранить
+                          </button>
+                      </div>
+                  </div>
+              </>
+          );
+      case 'tests':
+        if (tests.length === 0) {
+             return (
+                 <>
+                    {isDemoMode && <DemoWarning />}
+                    <div className="p-8">
+                        <h1 className="text-4xl font-bold mb-8">Тесты</h1>
+                        <p className="text-gray-500 mb-6">Тестов пока нет.</p>
+                        <div className="bg-white rounded-lg shadow-md p-6">
+                              <h2 className="text-2xl font-semibold mb-4">Создать новый тест</h2>
+                              <input
+                                  type="text"
+                                  className="border border-gray-300 rounded-md p-2 w-full mb-4"
+                                  placeholder="Название теста"
+                                  value={newTestTitle}
+                                  onChange={(e) => setNewTestTitle(e.target.value)}
+                              />
+                              {newTestQuestions.map((q, qIndex) => (
+                                  <div key={qIndex} className="bg-gray-50 p-4 rounded-md mb-4">
+                                      <h3 className="font-semibold mb-2">Вопрос {qIndex + 1}</h3>
+                                      <input
+                                          type="text"
+                                          className="border border-gray-300 rounded-md p-2 w-full mb-2"
+                                          placeholder="Текст вопроса"
+                                          value={q.q}
+                                          onChange={(e) => handleQuestionChange(qIndex, 'q', e.target.value)}
+                                      />
+                                      <p className="text-sm font-semibold mb-1">Варианты ответов:</p>
+                                      {q.options.map((opt, oIndex) => (
+                                          <input
+                                              key={oIndex}
+                                              type="text"
+                                              className="border border-gray-300 rounded-md p-2 w-full mb-2"
+                                              placeholder={`Вариант ${oIndex + 1}`}
+                                              value={opt}
+                                              onChange={(e) => handleQuestionChange(qIndex, 'options', [oIndex, e.target.value])}
+                                          />
+                                      ))}
+                                      <p className="text-sm font-semibold mb-1">Правильный ответ:</p>
+                                      <input
+                                          type="text"
+                                          className="border border-gray-300 rounded-md p-2 w-full"
+                                          placeholder="Правильный ответ"
+                                          value={q.a}
+                                          onChange={(e) => handleQuestionChange(qIndex, 'a', e.target.value)}
+                                      />
+                                  </div>
+                              ))}
+                              <button onClick={() => setNewTestQuestions([...newTestQuestions, { q: '', options: ['', '', '', ''], a: '' }])} className="bg-gray-200 text-gray-700 px-4 py-2 rounded-md hover:bg-gray-300 transition-colors mb-4">
+                                  + Добавить еще вопрос
+                              </button>
+                              <button onClick={handleAddTest} className="bg-blue-500 text-white px-4 py-2 rounded-md hover:bg-blue-600 transition-colors">
+                                  Сохранить тест
+                              </button>
+                         </div>
+                     </div>
+                 </>
+             );
+        }
+        return (
+          <>
+            {isDemoMode && <DemoWarning />}
+            <div className="p-8">
+                <h1 className="text-4xl font-bold mb-8">Тесты</h1>
+                <button onClick={() => setView('createTest')} className="mb-6 bg-green-500 text-white px-4 py-2 rounded-md hover:bg-green-600 transition-colors">
+                    + Создать новый тест
+                </button>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                    {tests.map(test => (
+                        <div key={test.id} className="bg-white rounded-lg shadow-md p-6">
+                            <h2 className="text-xl font-bold text-gray-800">{test.title}</h2>
+                            <p className="text-gray-500 text-sm mt-1">Вопросов: {test.questions.length}</p>
+                            <p className="mt-4 text-gray-700">Назначьте этот тест ученику, чтобы проверить его знания.</p>
+                        </div>
+                    ))}
+                </div>
+            </div>
+          </>
+        );
+      case 'createTest':
+        return (
+            <>
+                {isDemoMode && <DemoWarning />}
+                <div className="p-8">
+                    <button onClick={() => setView('tests')} className="mb-6 bg-gray-200 text-gray-700 px-4 py-2 rounded-md hover:bg-gray-300 transition-colors">
+                        &larr; Назад к тестам
+                    </button>
+                     <h1 className="text-4xl font-bold mb-8">Создать новый тест</h1>
+                     <div className="bg-white rounded-lg shadow-md p-6">
+                          <input
+                              type="text"
+                              className="border border-gray-300 rounded-md p-2 w-full mb-4"
+                              placeholder="Название теста"
+                              value={newTestTitle}
+                              onChange={(e) => setNewTestTitle(e.target.value)}
+                          />
+                          {newTestQuestions.map((q, qIndex) => (
+                              <div key={qIndex} className="bg-gray-50 p-4 rounded-md mb-4">
+                                  <h3 className="font-semibold mb-2">Вопрос {qIndex + 1}</h3>
+                                  <input
+                                      type="text"
+                                      className="border border-gray-300 rounded-md p-2 w-full mb-2"
+                                      placeholder="Текст вопроса"
+                                      value={q.q}
+                                      onChange={(e) => handleQuestionChange(qIndex, 'q', e.target.value)}
+                                  />
+                                  <p className="text-sm font-semibold mb-1">Варианты ответов:</p>
+                                  {q.options.map((opt, oIndex) => (
+                                      <input
+                                          key={oIndex}
+                                          type="text"
+                                          className="border border-gray-300 rounded-md p-2 w-full mb-2"
+                                          placeholder={`Вариант ${oIndex + 1}`}
+                                          value={opt}
+                                          onChange={(e) => handleQuestionChange(qIndex, 'options', [oIndex, e.target.value])}
+                                      />
+                                  ))}
+                                  <p className="text-sm font-semibold mb-1">Правильный ответ:</p>
+                                  <input
+                                      type="text"
+                                      className="border border-gray-300 rounded-md p-2 w-full"
+                                      placeholder="Правильный ответ"
+                                      value={q.a}
+                                      onChange={(e) => handleQuestionChange(qIndex, 'a', e.target.value)}
+                                  />
+                              </div>
+                          ))}
+                          <button onClick={() => setNewTestQuestions([...newTestQuestions, { q: '', options: ['', '', '', ''], a: '' }])} className="bg-gray-200 text-gray-700 px-4 py-2 rounded-md hover:bg-gray-300 transition-colors mb-4">
+                              + Добавить еще вопрос
+                          </button>
+                          <button onClick={handleAddTest} className="bg-blue-500 text-white px-4 py-2 rounded-md hover:bg-blue-600 transition-colors">
+                              Сохранить тест
+                          </button>
+                     </div>
+                </div>
+            </>
+        );
+      default:
+        return null;
+    }
+  };
+
+  return (
+    <div className="bg-gray-100 min-h-screen">
+      <nav className="bg-white shadow-md">
+        <div className="container mx-auto px-4 py-4 flex justify-between items-center">
+          <div className="text-2xl font-bold text-gray-800 cursor-pointer" onClick={() => setView('dashboard')}>
+            <span className="text-blue-500">Репетитор</span>.Информатика
+          </div>
+          <div className="space-x-4 flex">
+            <button onClick={() => setView('dashboard')} className="text-gray-600 hover:text-blue-500 font-medium">Главная</button>
+            <button onClick={() => setView('students')} className="text-gray-600 hover:text-blue-500 font-medium">Ученики</button>
+            <button onClick={() => setView('notes')} className="text-gray-600 hover:text-blue-500 font-medium">Конспекты</button>
+            <button onClick={() => setView('tests')} className="text-gray-600 hover:text-blue-500 font-medium">Тесты</button>
+            <button onClick={() => setView('olympiads')} className="text-gray-600 hover:text-blue-500 font-medium">Олимпиады</button>
+          </div>
+        </div>
+      </nav>
+      {renderView()}
+    </div>
+  );
+};
+
+export default App;
